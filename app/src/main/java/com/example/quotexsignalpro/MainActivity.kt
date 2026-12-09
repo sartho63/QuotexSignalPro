@@ -1,176 +1,230 @@
 package com.example.quotexsignalpro
 
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.media.AudioManager
+import android.media.ToneGenerator
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
-import kotlin.math.abs
+import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 
-data class Candle(val time: Long, val open: Double, val high: Double, val low: Double, val close: Double, val complete: Boolean)
-data class Market(val symbol: String, val name: String, val live: Boolean)
-data class Signal(val side: String, val confidence: Int, val reason: String)
+private val Bg = Color(0xFF080E18)
+private val Panel = Color(0xFF111C2B)
+private val Panel2 = Color(0xFF172538)
+private val Mint = Color(0xFF36D6A0)
+private val Red = Color(0xFFFF647C)
+private val Muted = Color(0xFF91A2B8)
+private val White = Color(0xFFF3F7FC)
+private const val CHANNEL_ID = "signal_alerts"
 
 class MainActivity : ComponentActivity() {
+    private val requestPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { MaterialTheme { SignalScreen() } }
+        createNotificationChannel()
+        if (Build.VERSION.SDK_INT >= 33) {
+            requestPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        setContent { SignalProApp(this) }
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID, "Trading signal alerts", NotificationManager.IMPORTANCE_HIGH
+            ).apply { description = "Alerts when a verified high-confidence signal is available" }
+            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        }
     }
 }
 
-private fun getJson(path: String): JSONObject {
-    val connection = (URL("https://otcfeed.com$path").openConnection() as HttpURLConnection)
-    connection.connectTimeout = 10000
-    connection.readTimeout = 12000
-    connection.requestMethod = "GET"
-    return try {
-        val code = connection.responseCode
-        val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-        val body = stream.bufferedReader().use { it.readText() }
-        if (code !in 200..299) throw IllegalStateException("Provider HTTP $code: $body")
-        JSONObject(body)
-    } finally { connection.disconnect() }
-}
+data class PairRow(val symbol: String, val status: String = "Waiting for verified data")
 
-private suspend fun loadMarkets(): List<Market> = withContext(Dispatchers.IO) {
-    val json = getJson("/v1/symbols")
-    val array = json.optJSONArray("symbols") ?: return@withContext emptyList()
-    buildList {
-        for (i in 0 until array.length()) {
-            val item = array.getJSONObject(i)
-            val broker = item.optString("broker", "quotex")
-            if (broker.equals("quotex", true) || item.optString("symbol").endsWith("_otc")) {
-                add(Market(item.optString("symbol"), item.optString("name", item.optString("symbol")), item.optBoolean("live")))
+@Composable
+fun SignalProApp(context: Context) {
+    var soundOn by remember { mutableStateOf(true) }
+    var vibrationOn by remember { mutableStateOf(true) }
+    var selectedTab by remember { mutableStateOf("Scanner") }
+    var lastAlert by remember { mutableStateOf("No verified signal yet") }
+    val pairs = remember {
+        listOf("EUR/USD OTC", "GBP/USD OTC", "USD/JPY OTC", "AUD/USD OTC",
+            "USD/CAD OTC", "EUR/GBP OTC", "NZD/USD OTC", "EUR/JPY OTC")
+            .map { PairRow(it) }
+    }
+
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            background = Bg, surface = Panel, primary = Mint,
+            onBackground = White, onSurface = White
+        )
+    ) {
+        Column(
+            Modifier.fillMaxSize().background(Bg).statusBarsPadding()
+                .navigationBarsPadding().padding(horizontal = 18.dp)
+        ) {
+            Spacer(Modifier.height(12.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(42.dp).background(Mint.copy(alpha = .14f), RoundedCornerShape(14.dp)),
+                    contentAlignment = Alignment.Center) {
+                    Text("QP", color = Mint, fontWeight = FontWeight.Black, fontSize = 17.sp)
+                }
+                Spacer(Modifier.width(11.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("QUOTEX SIGNAL PRO", color = White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text("ADVANCED • STRICT MODE", color = Muted, fontSize = 10.sp, letterSpacing = 1.4.sp)
+                }
+                Box(Modifier.background(Color(0xFF17372F), CircleShape).padding(horizontal = 10.dp, vertical = 6.dp)) {
+                    Text("● OFFLINE DATA", color = Mint, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatCard("MARKET", "OTC", Modifier.weight(1f))
+                StatCard("TIMEFRAME", "1 MIN", Modifier.weight(1f))
+                StatCard("MODE", "STRICT", Modifier.weight(1f))
+            }
+            Spacer(Modifier.height(16.dp))
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Panel),
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(18.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("BEST OPPORTUNITY", color = Muted, fontSize = 10.sp, letterSpacing = 1.3.sp,
+                            modifier = Modifier.weight(1f))
+                        Text("● SCANNER READY", color = Mint, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.height(15.dp))
+                    Text("NO TRADE", color = White, fontSize = 29.sp, fontWeight = FontWeight.ExtraBold)
+                    Spacer(Modifier.height(5.dp))
+                    Text("Waiting for verified OTC candle data", color = Muted, fontSize = 12.sp)
+                    Spacer(Modifier.height(16.dp))
+                    HorizontalDivider(color = Color(0xFF26364B))
+                    Spacer(Modifier.height(12.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        MiniMetric("CONFIDENCE", "—")
+                        MiniMetric("EXPIRY", "1 MIN")
+                        MiniMetric("DATA QUALITY", "NOT READY")
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("SMART PAIR SCANNER", color = White, fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                    modifier = Modifier.weight(1f))
+                Text("AUTO RANKING", color = Muted, fontSize = 9.sp)
+            }
+            Spacer(Modifier.height(8.dp))
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(pairs) { pair ->
+                    Row(
+                        Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(14.dp))
+                            .border(1.dp, Color(0xFF1B2A3D), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 13.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(Modifier.size(30.dp).background(Panel2, CircleShape), contentAlignment = Alignment.Center) {
+                            Text(pair.symbol.take(1), color = Mint, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text(pair.symbol, color = White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp,
+                            modifier = Modifier.weight(1f))
+                        Text("WAITING", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SettingPill("🔔 Sound", soundOn, Modifier.weight(1f)) { soundOn = !soundOn }
+                SettingPill("📳 Vibration", vibrationOn, Modifier.weight(1f)) { vibrationOn = !vibrationOn }
+            }
+            Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                listOf("Scanner", "Indicators", "History", "Settings").forEach { tab ->
+                    Text(
+                        tab, color = if (selectedTab == tab) Mint else Muted,
+                        fontSize = 11.sp, fontWeight = if (selectedTab == tab) FontWeight.Bold else FontWeight.Normal,
+                        modifier = Modifier.clickable { selectedTab = tab }.padding(7.dp)
+                    )
+                }
+            }
+            if (selectedTab != "Scanner") {
+                Text(
+                    when (selectedTab) {
+                        "Indicators" -> "EMA • RSI • MACD • ADX • DMI • ATR • Bollinger • Stochastic • CCI • VWAP • SAR • Supertrend • Ichimoku • Williams %R"
+                        "History" -> "Signal history will appear after verified market data is connected."
+                        else -> "Sound: ${if (soundOn) "On" else "Off"}  •  Vibration: ${if (vibrationOn) "On" else "Off"}"
+                    },
+                    color = Muted, fontSize = 10.sp, modifier = Modifier.padding(bottom = 8.dp)
+                )
             }
         }
-    }.distinctBy { it.symbol }.sortedBy { it.symbol }
-}
-
-private suspend fun loadCandles(symbol: String): List<Candle> = withContext(Dispatchers.IO) {
-    val json = getJson("/v1/candles?symbol=$symbol&tf=1m&limit=120")
-    val array = json.optJSONArray("candles") ?: return@withContext emptyList()
-    buildList {
-        for (i in 0 until array.length()) {
-            val c = array.getJSONObject(i)
-            add(Candle(c.optLong("time"), c.optDouble("open"), c.optDouble("high"),
-                c.optDouble("low"), c.optDouble("close"), c.optBoolean("complete", true)))
-        }
-    }.filter { it.complete }.sortedBy { it.time }
-}
-
-private fun ema(values: List<Double>, period: Int): Double? {
-    if (values.size < period) return null
-    val alpha = 2.0 / (period + 1)
-    var result = values.take(period).average()
-    for (v in values.drop(period)) result = alpha * v + (1 - alpha) * result
-    return result
-}
-
-private fun rsi(values: List<Double>, period: Int = 14): Double? {
-    if (values.size <= period) return null
-    val changes = values.zipWithNext { a, b -> b - a }
-    val recent = changes.takeLast(period)
-    val gain = recent.filter { it > 0 }.sum() / period
-    val loss = recent.filter { it < 0 }.sumOf { abs(it) } / period
-    if (loss == 0.0) return 100.0
-    return 100.0 - (100.0 / (1.0 + gain / loss))
-}
-
-private fun analyze(candles: List<Candle>): Signal {
-    if (candles.size < 35) return Signal("NO TRADE", 0, "Not enough completed candles")
-    val closes = candles.map { it.close }
-    val fast = ema(closes, 9) ?: return Signal("NO TRADE", 0, "EMA data unavailable")
-    val slow = ema(closes, 21) ?: return Signal("NO TRADE", 0, "EMA data unavailable")
-    val r = rsi(closes) ?: return Signal("NO TRADE", 0, "RSI data unavailable")
-    val bullish = fast > slow && r in 52.0..70.0 && closes.last() > closes[closes.lastIndex - 1]
-    val bearish = fast < slow && r in 30.0..48.0 && closes.last() < closes[closes.lastIndex - 1]
-    return when {
-        bullish -> Signal("BUY", 65, "EMA 9 above EMA 21; RSI ${"%.1f".format(r)}; last close rising")
-        bearish -> Signal("SELL", 65, "EMA 9 below EMA 21; RSI ${"%.1f".format(r)}; last close falling")
-        else -> Signal("NO TRADE", 0, "Indicators are mixed or market is ranging")
     }
 }
 
 @Composable
-private fun SignalScreen() {
-    var markets by remember { mutableStateOf<List<Market>>(emptyList()) }
-    var selected by remember { mutableStateOf("") }
-    var candles by remember { mutableStateOf<List<Candle>>(emptyList()) }
-    var status by remember { mutableStateOf("Connecting to free market-data evaluation feed…") }
-    var loading by remember { mutableStateOf(false) }
-    val signal = remember(candles) { analyze(candles) }
-
-    LaunchedEffect(Unit) {
-        while (true) {
-            try {
-                markets = loadMarkets()
-                if (selected.isBlank() && markets.isNotEmpty()) selected = markets.first().symbol
-                status = if (markets.isEmpty()) "No Quotex OTC symbols returned" else "Feed connected · ${markets.size} symbols listed"
-            } catch (e: Exception) { status = e.message ?: "Market list unavailable" }
-            delay(60_000)
-        }
-    }
-    LaunchedEffect(selected) {
-        if (selected.isBlank()) return@LaunchedEffect
-        while (true) {
-            loading = true
-            try {
-                candles = loadCandles(selected)
-                status = "Updated · ${candles.size} completed 1-minute candles"
-            } catch (e: Exception) { status = e.message ?: "Candle data unavailable" }
-            loading = false
-            delay(20_000)
-        }
-    }
-
-    Scaffold { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
-            Text("QUOTEX SIGNAL PRO", style = MaterialTheme.typography.headlineSmall)
-            Text("Free-feed prototype · 1-minute analysis", style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(12.dp))
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp)) {
-                    Text("MARKET", style = MaterialTheme.typography.labelMedium)
-                    Text(selected.ifBlank { "Loading…" }, style = MaterialTheme.typography.titleLarge)
-                    Text(status, style = MaterialTheme.typography.bodySmall)
-                    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                }
-            }
-            Spacer(Modifier.height(12.dp))
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp)) {
-                    Text("SIGNAL", style = MaterialTheme.typography.labelMedium)
-                    Text(signal.side, style = MaterialTheme.typography.headlineMedium)
-                    Text(if (signal.side == "NO TRADE") "Setup score: —" else "Heuristic setup score: ${signal.confidence}% (not win probability)")
-                    Spacer(Modifier.height(6.dp))
-                    Text(signal.reason, style = MaterialTheme.typography.bodyMedium)
-                    Text("Signals are experimental, not a guarantee of profit.", style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            Spacer(Modifier.height(12.dp))
-            Text("Available OTC pairs (${markets.size})", style = MaterialTheme.typography.titleMedium)
-            LazyColumn {
-                items(markets) { market ->
-                    ListItem(
-                        headlineContent = { Text(market.name) },
-                        supportingContent = { Text(market.symbol + if (market.live) " · live" else " · not marked live") },
-                        modifier = Modifier.clickable { selected = market.symbol }
-                    )
-                    HorizontalDivider()
-                }
-            }
-        }
+private fun StatCard(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(modifier.background(Panel, RoundedCornerShape(13.dp)).padding(11.dp)) {
+        Text(label, color = Muted, fontSize = 8.sp, letterSpacing = 1.sp)
+        Spacer(Modifier.height(5.dp))
+        Text(value, color = White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
     }
 }
+
+@Composable
+private fun MiniMetric(label: String, value: String) {
+    Column {
+        Text(label, color = Muted, fontSize = 8.sp)
+        Spacer(Modifier.height(4.dp))
+        Text(value, color = White, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun SettingPill(label: String, enabled: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Row(
+        modifier.background(if (enabled) Color(0xFF17372F) else Panel, RoundedCornerShape(12.dp))
+            .clickable { onClick() }.padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        Text(label, color = if (enabled) Mint else Muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/*
+ * Signal engine integration contract:
+ * Never emit BUY/SELL without verified OHLC candle data.
+ * A real feed adapter and out-of-sample validation must be added before enabling signals.
+ * A score is not a calibrated probability and must never be labelled as a win probability.
+ */
