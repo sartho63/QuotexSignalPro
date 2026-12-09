@@ -25,10 +25,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import kotlinx.coroutines.launch
 
 private val Bg = Color(0xFF080E18)
 private val Panel = Color(0xFF111C2B)
@@ -71,6 +74,13 @@ fun SignalProApp(context: Context) {
     var vibrationOn by remember { mutableStateOf(true) }
     var selectedTab by remember { mutableStateOf("Scanner") }
     var lastAlert by remember { mutableStateOf("No verified signal yet") }
+    var scanRunning by remember { mutableStateOf(false) }
+    var scanMessage by remember { mutableStateOf("Connect your OTCFeed key, then start a manual scan.") }
+    var scanResults by remember { mutableStateOf<List<PairScanResult>>(emptyList()) }
+    var scanTotal by remember { mutableStateOf(0) }
+    var scannedCount by remember { mutableStateOf(0) }
+    val scanScope = rememberCoroutineScope()
+    val keyStore = remember(context) { SecureApiKeyStore(context) }
     val pairs = remember {
         listOf("EUR/USD OTC", "GBP/USD OTC", "USD/JPY OTC", "AUD/USD OTC",
             "USD/CAD OTC", "EUR/GBP OTC", "NZD/USD OTC", "EUR/JPY OTC")
@@ -136,29 +146,125 @@ fun SignalProApp(context: Context) {
             }
             Spacer(Modifier.height(16.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("SMART PAIR SCANNER", color = White, fontWeight = FontWeight.Bold, fontSize = 13.sp,
-                    modifier = Modifier.weight(1f))
-                Text("AUTO RANKING", color = Muted, fontSize = 9.sp)
+                Text(
+                    if (selectedTab == "Settings") "API CONNECTION" else "SMART PAIR SCANNER",
+                    color = White, fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                if (selectedTab != "Settings") Text("AUTO RANKING", color = Muted, fontSize = 9.sp)
             }
             Spacer(Modifier.height(8.dp))
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(pairs) { pair ->
-                    Row(
-                        Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(14.dp))
-                            .border(1.dp, Color(0xFF1B2A3D), RoundedCornerShape(14.dp))
-                            .padding(horizontal = 13.dp, vertical = 13.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(Modifier.size(30.dp).background(Panel2, CircleShape), contentAlignment = Alignment.Center) {
-                            Text(pair.symbol.take(1), color = Mint, fontWeight = FontWeight.Bold)
+                if (selectedTab == "Settings") {
+                    item { ApiSettingsPanel(context) }
+                } else if (selectedTab == "Indicators") {
+                    item {
+                        Text(
+                            "EMA • RSI • MACD • ADX • DMI • ATR • Bollinger • Stochastic • CCI • VWAP • SAR • Supertrend • Ichimoku • Williams %R",
+                            color = Muted, fontSize = 11.sp,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
+                        )
+                    }
+                } else if (selectedTab == "History") {
+                    item {
+                        Text(
+                            "Signal history will appear after verified market data is connected.",
+                            color = Muted, fontSize = 11.sp,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
+                        )
+                    }
+                } else {
+                    item {
+                        Column(
+                            Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(14.dp)).padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("LIVE DATA SCAN", color = White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    Text(
+                                        if (scanTotal > 0) "$scannedCount / $scanTotal pairs checked"
+                                        else "Manual scan, one request at a time",
+                                        color = Muted, fontSize = 10.sp
+                                    )
+                                }
+                                Button(
+                                    onClick = {
+                                        if (!scanRunning) {
+                                            val savedKey = keyStore.read()
+                                            if (savedKey.isNullOrBlank()) {
+                                                scanMessage = "API key missing. Open Settings and save your OTCFeed key."
+                                            } else {
+                                                scanRunning = true
+                                                scanResults = emptyList()
+                                                scannedCount = 0
+                                                scanTotal = 0
+                                                scanMessage = "Loading the active Quotex pair list..."
+                                                scanScope.launch {
+                                                    try {
+                                                        val scanner = OtcRotationScanner(OtcFeedApi(savedKey)) { result ->
+                                                            scanResults = scanResults.filterNot {
+                                                                it.symbol.symbol == result.symbol.symbol
+                                                            } + result
+                                                            scannedCount = scanResults.size
+                                                        }
+                                                        val symbols = scanner.refreshSymbols()
+                                                        scanTotal = symbols.size
+                                                        if (symbols.isEmpty()) {
+                                                            scanMessage = "No active Quotex pairs were returned."
+                                                        } else {
+                                                            scanMessage = "Scanning $scanTotal pairs sequentially. This may take about two minutes."
+                                                            scanner.scanRound(symbols)
+                                                            val ready = scanResults.count { it.state == ScanDataState.READY }
+                                                            scanMessage = "Scan complete: $ready pairs have fresh, usable candle data. No BUY/SELL signals are generated."
+                                                        }
+                                                    } catch (error: Exception) {
+                                                        scanMessage = error.message ?: "Scan failed. Check your connection and API plan."
+                                                    } finally {
+                                                        scanRunning = false
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    },
+                                    enabled = !scanRunning,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp)
+                                ) {
+                                    if (scanRunning) {
+                                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Text("SCAN PAIRS", fontSize = 10.sp)
+                                    }
+                                }
+                            }
+                            if (scanRunning && scanTotal > 0) {
+                                LinearProgressIndicator(
+                                    progress = { scannedCount.toFloat() / scanTotal.toFloat() },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            Text(scanMessage, color = Muted, fontSize = 10.sp)
                         }
-                        Spacer(Modifier.width(10.dp))
-                        Text(pair.symbol, color = White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp,
-                            modifier = Modifier.weight(1f))
-                        Text("WAITING", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    }
+                    if (scanResults.isEmpty()) {
+                        items(pairs) { pair ->
+                            PairStatusRow(pair.symbol, "NOT SCANNED", Muted)
+                        }
+                    } else {
+                        items(scanResults, key = { it.symbol.symbol }) { result ->
+                            val status = when (result.state) {
+                                ScanDataState.READY -> "DATA READY"
+                                ScanDataState.CLOSED -> "CLOSED"
+                                ScanDataState.STALE -> "STALE"
+                                ScanDataState.INSUFFICIENT_DATA -> "NOT ENOUGH DATA"
+                                ScanDataState.ERROR -> "ERROR"
+                            }
+                            val tint = if (result.state == ScanDataState.READY) Mint else Muted
+                            PairStatusRow(result.symbol.name, status, tint)
+                        }
                     }
                 }
             }
@@ -178,17 +284,210 @@ fun SignalProApp(context: Context) {
                     )
                 }
             }
-            if (selectedTab != "Scanner") {
+            if (selectedTab == "Scanner") {
                 Text(
-                    when (selectedTab) {
-                        "Indicators" -> "EMA • RSI • MACD • ADX • DMI • ATR • Bollinger • Stochastic • CCI • VWAP • SAR • Supertrend • Ichimoku • Williams %R"
-                        "History" -> "Signal history will appear after verified market data is connected."
-                        else -> "Sound: ${if (soundOn) "On" else "Off"}  •  Vibration: ${if (vibrationOn) "On" else "Off"}"
-                    },
+                    "Sound: ${if (soundOn) "On" else "Off"}  •  Vibration: ${if (vibrationOn) "On" else "Off"}",
                     color = Muted, fontSize = 10.sp, modifier = Modifier.padding(bottom = 8.dp)
                 )
             }
         }
+    }
+}
+
+
+
+@Composable
+private fun ApiSettingsPanel(context: Context) {
+    val keyStore = remember(context) { SecureApiKeyStore(context) }
+    val scope = rememberCoroutineScope()
+    var apiKeyInput by remember { mutableStateOf("") }
+    var hasSavedKey by remember { mutableStateOf(keyStore.read() != null) }
+    var isTesting by remember { mutableStateOf(false) }
+    var isTestingCandles by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf("Add your OTCFeed API key to test the connection.") }
+    var isConnected by remember { mutableStateOf(false) }
+
+    Column(
+        Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(18.dp))
+            .border(1.dp, Color(0xFF26364B), RoundedCornerShape(18.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("OTCFEED API KEY", color = White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        Text(
+            "Your key is encrypted on this Android device using Android Keystore. It is never shown after saving.",
+            color = Muted, fontSize = 11.sp
+        )
+        OutlinedTextField(
+            value = apiKeyInput,
+            onValueChange = { apiKeyInput = it; isConnected = false },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("Paste API key") },
+            placeholder = { Text("OTCFeed API key") },
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Password),
+            enabled = !isTesting
+        )
+        if (hasSavedKey) {
+            Text("A key is saved on this device.", color = Mint, fontSize = 11.sp)
+        } else {
+            Text("No API key saved yet.", color = Muted, fontSize = 11.sp)
+        }
+        Button(
+            onClick = {
+                val value = apiKeyInput.trim()
+                if (value.isBlank()) {
+                    statusMessage = "Enter your API key first."
+                    isConnected = false
+                } else {
+                    try {
+                        keyStore.save(value)
+                        apiKeyInput = ""
+                        hasSavedKey = true
+                        isConnected = false
+                        statusMessage = "API key saved securely on this device."
+                    } catch (error: Exception) {
+                        statusMessage = error.message ?: "Could not save API key."
+                        isConnected = false
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = !isTesting && apiKeyInput.isNotBlank()
+        ) { Text("Save API Key") }
+
+        OutlinedButton(
+            onClick = {
+                val savedKey = keyStore.read()
+                if (savedKey.isNullOrBlank()) {
+                    statusMessage = "Save your API key before testing the connection."
+                    isConnected = false
+                } else {
+                    isTesting = true
+                    isConnected = false
+                    statusMessage = "Connecting to OTCFeed..."
+                    scope.launch {
+                        try {
+                            val symbols = OtcFeedApi(savedKey).getSymbols()
+                            isConnected = true
+                            statusMessage = "Connected. ${symbols.size} Quotex symbols received."
+                        } catch (error: Exception) {
+                            isConnected = false
+                            statusMessage = error.message ?: "Connection test failed."
+                        } finally {
+                            isTesting = false
+                        }
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = hasSavedKey && !isTesting
+        ) {
+            if (isTesting) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = Mint
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(if (isTesting) "Testing..." else "Test Connection")
+        }
+
+        OutlinedButton(
+            onClick = {
+                val savedKey = keyStore.read()
+                if (savedKey.isNullOrBlank()) {
+                    statusMessage = "Save your API key before testing candle data."
+                } else {
+                    isTestingCandles = true
+                    statusMessage = "Checking one Quotex symbol's candle data..."
+                    scope.launch {
+                        try {
+                            val api = OtcFeedApi(savedKey)
+                            val symbol = api.getSymbols().firstOrNull { it.live != false }
+                                ?: throw OtcFeedException(null, "No active Quotex symbol was returned.")
+                            val snapshot = api.getCandles(symbol.symbol, limit = 120)
+                            val completed = snapshot.candles.filter { it.complete }
+                            val latest = completed.lastOrNull()
+                            val ageSeconds = latest?.let {
+                                System.currentTimeMillis() / 1000L - (it.time + 60L)
+                            }
+                            statusMessage = when {
+                                snapshot.candles.isEmpty() ->
+                                    "Candle endpoint responded, but no valid OHLC candles were parsed."
+                                completed.size < 60 ->
+                                    "Candle data received for ${symbol.name}, but only ${completed.size} completed candles were found. Need 60+."
+                                latest == null || ageSeconds == null || ageSeconds !in 0..120 ->
+                                    "Candles received for ${symbol.name}, but the latest completed candle is stale."
+                                else ->
+                                    "Candle test passed: ${symbol.name}. ${snapshot.candles.size} candles received, ${completed.size} completed. Latest completed candle age: ${ageSeconds}s."
+                            }
+                        } catch (error: Exception) {
+                            statusMessage = error.message ?: "Candle data test failed."
+                        } finally {
+                            isTestingCandles = false
+                        }
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = hasSavedKey && !isTesting && !isTestingCandles
+        ) {
+            if (isTestingCandles) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = Mint
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(if (isTestingCandles) "Testing Candle Data..." else "Test Candle Data")
+        }
+
+        Text(
+            statusMessage,
+            color = if (isConnected) Mint else Muted,
+            fontSize = 11.sp
+        )
+
+        TextButton(
+            onClick = {
+                keyStore.clear()
+                apiKeyInput = ""
+                hasSavedKey = false
+                isConnected = false
+                statusMessage = "Saved API key removed from this device."
+            },
+            enabled = hasSavedKey && !isTesting,
+            modifier = Modifier.align(Alignment.End)
+        ) {
+            Text("Remove Saved Key", color = Red)
+        }
+
+        Text(
+            "Test Connection checks the symbol list. Test Candle Data checks one active symbol only. Signal generation remains disabled until data and strategy are validated.",
+            color = Muted, fontSize = 10.sp
+        )
+    }
+}
+
+@Composable
+private fun PairStatusRow(symbol: String, status: String, tint: Color) {
+    Row(
+        Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(14.dp))
+            .border(1.dp, Color(0xFF1B2A3D), RoundedCornerShape(14.dp))
+            .padding(horizontal = 13.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(30.dp).background(Panel2, CircleShape), contentAlignment = Alignment.Center) {
+            Text(symbol.take(1), color = Mint, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(symbol, color = White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp,
+            modifier = Modifier.weight(1f))
+        Text(status, color = tint, fontSize = 9.sp, fontWeight = FontWeight.Bold)
     }
 }
 
