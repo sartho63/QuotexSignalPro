@@ -36,9 +36,11 @@ class OtcFeedApi(
                 connection.requestMethod = "GET"
                 connection.connectTimeout = 15000
                 connection.readTimeout = 15000
-                connection.setRequestProperty(
-                    "Authorization", "Bearer $apiKey"
-                )
+              if (apiKey.isNotBlank()) {
+    connection.setRequestProperty(
+        "Authorization", "Bearer $apiKey"
+    )
+}
                 connection.setRequestProperty(
                     "Accept", "application/json"
                 )
