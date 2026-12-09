@@ -223,6 +223,7 @@ private fun ApiSettingsPanel(context: Context) {
     var apiKeyInput by remember { mutableStateOf("") }
     var hasSavedKey by remember { mutableStateOf(keyStore.read() != null) }
     var isTesting by remember { mutableStateOf(false) }
+    var isTestingCandles by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf("Add your OTCFeed API key to test the connection.") }
     var isConnected by remember { mutableStateOf(false) }
 
@@ -314,6 +315,57 @@ private fun ApiSettingsPanel(context: Context) {
             Text(if (isTesting) "Testing..." else "Test Connection")
         }
 
+        OutlinedButton(
+            onClick = {
+                val savedKey = keyStore.read()
+                if (savedKey.isNullOrBlank()) {
+                    statusMessage = "Save your API key before testing candle data."
+                } else {
+                    isTestingCandles = true
+                    statusMessage = "Checking one Quotex symbol's candle data..."
+                    scope.launch {
+                        try {
+                            val api = OtcFeedApi(savedKey)
+                            val symbol = api.getSymbols().firstOrNull { it.live != false }
+                                ?: throw OtcFeedException(null, "No active Quotex symbol was returned.")
+                            val snapshot = api.getCandles(symbol.symbol, limit = 120)
+                            val completed = snapshot.candles.filter { it.complete }
+                            val latest = completed.lastOrNull()
+                            val ageSeconds = latest?.let {
+                                System.currentTimeMillis() / 1000L - (it.time + 60L)
+                            }
+                            statusMessage = when {
+                                snapshot.candles.isEmpty() ->
+                                    "Candle endpoint responded, but no valid OHLC candles were parsed."
+                                completed.size < 60 ->
+                                    "Candle data received for ${symbol.name}, but only ${completed.size} completed candles were found. Need 60+."
+                                latest == null || ageSeconds == null || ageSeconds !in 0..120 ->
+                                    "Candles received for ${symbol.name}, but the latest completed candle is stale."
+                                else ->
+                                    "Candle test passed: ${symbol.name}. ${snapshot.candles.size} candles received, ${completed.size} completed. Latest completed candle age: ${ageSeconds}s."
+                            }
+                        } catch (error: Exception) {
+                            statusMessage = error.message ?: "Candle data test failed."
+                        } finally {
+                            isTestingCandles = false
+                        }
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = hasSavedKey && !isTesting && !isTestingCandles
+        ) {
+            if (isTestingCandles) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = Mint
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(if (isTestingCandles) "Testing Candle Data..." else "Test Candle Data")
+        }
+
         Text(
             statusMessage,
             color = if (isConnected) Mint else Muted,
@@ -335,7 +387,7 @@ private fun ApiSettingsPanel(context: Context) {
         }
 
         Text(
-            "Note: connection testing only checks access to the symbol list. Live candle format and signal logic still need separate validation.",
+            "Test Connection checks the symbol list. Test Candle Data checks one active symbol only. Signal generation remains disabled until data and strategy are validated.",
             color = Muted, fontSize = 10.sp
         )
     }
