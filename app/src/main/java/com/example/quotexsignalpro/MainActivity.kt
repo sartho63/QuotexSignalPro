@@ -25,6 +25,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationCompat
@@ -136,29 +138,52 @@ fun SignalProApp(context: Context) {
             }
             Spacer(Modifier.height(16.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("SMART PAIR SCANNER", color = White, fontWeight = FontWeight.Bold, fontSize = 13.sp,
-                    modifier = Modifier.weight(1f))
-                Text("AUTO RANKING", color = Muted, fontSize = 9.sp)
+                Text(
+                    if (selectedTab == "Settings") "API CONNECTION" else "SMART PAIR SCANNER",
+                    color = White, fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                if (selectedTab != "Settings") Text("AUTO RANKING", color = Muted, fontSize = 9.sp)
             }
             Spacer(Modifier.height(8.dp))
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(pairs) { pair ->
-                    Row(
-                        Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(14.dp))
-                            .border(1.dp, Color(0xFF1B2A3D), RoundedCornerShape(14.dp))
-                            .padding(horizontal = 13.dp, vertical = 13.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(Modifier.size(30.dp).background(Panel2, CircleShape), contentAlignment = Alignment.Center) {
-                            Text(pair.symbol.take(1), color = Mint, fontWeight = FontWeight.Bold)
+                if (selectedTab == "Settings") {
+                    item { ApiSettingsPanel(context) }
+                } else if (selectedTab == "Indicators") {
+                    item {
+                        Text(
+                            "EMA • RSI • MACD • ADX • DMI • ATR • Bollinger • Stochastic • CCI • VWAP • SAR • Supertrend • Ichimoku • Williams %R",
+                            color = Muted, fontSize = 11.sp,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
+                        )
+                    }
+                } else if (selectedTab == "History") {
+                    item {
+                        Text(
+                            "Signal history will appear after verified market data is connected.",
+                            color = Muted, fontSize = 11.sp,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
+                        )
+                    }
+                } else {
+                    items(pairs) { pair ->
+                        Row(
+                            Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(14.dp))
+                                .border(1.dp, Color(0xFF1B2A3D), RoundedCornerShape(14.dp))
+                                .padding(horizontal = 13.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(Modifier.size(30.dp).background(Panel2, CircleShape), contentAlignment = Alignment.Center) {
+                                Text(pair.symbol.take(1), color = Mint, fontWeight = FontWeight.Bold)
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Text(pair.symbol, color = White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp,
+                                modifier = Modifier.weight(1f))
+                            Text("WAITING", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                         }
-                        Spacer(Modifier.width(10.dp))
-                        Text(pair.symbol, color = White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp,
-                            modifier = Modifier.weight(1f))
-                        Text("WAITING", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -178,17 +203,140 @@ fun SignalProApp(context: Context) {
                     )
                 }
             }
-            if (selectedTab != "Scanner") {
+            if (selectedTab == "Scanner") {
                 Text(
-                    when (selectedTab) {
-                        "Indicators" -> "EMA • RSI • MACD • ADX • DMI • ATR • Bollinger • Stochastic • CCI • VWAP • SAR • Supertrend • Ichimoku • Williams %R"
-                        "History" -> "Signal history will appear after verified market data is connected."
-                        else -> "Sound: ${if (soundOn) "On" else "Off"}  •  Vibration: ${if (vibrationOn) "On" else "Off"}"
-                    },
+                    "Sound: ${if (soundOn) "On" else "Off"}  •  Vibration: ${if (vibrationOn) "On" else "Off"}",
                     color = Muted, fontSize = 10.sp, modifier = Modifier.padding(bottom = 8.dp)
                 )
             }
         }
+    }
+}
+
+
+
+@Composable
+private fun ApiSettingsPanel(context: Context) {
+    val keyStore = remember(context) { SecureApiKeyStore(context) }
+    val scope = rememberCoroutineScope()
+    var apiKeyInput by remember { mutableStateOf("") }
+    var hasSavedKey by remember { mutableStateOf(keyStore.read() != null) }
+    var isTesting by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf("Add your OTCFeed API key to test the connection.") }
+    var isConnected by remember { mutableStateOf(false) }
+
+    Column(
+        Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(18.dp))
+            .border(1.dp, Color(0xFF26364B), RoundedCornerShape(18.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("OTCFEED API KEY", color = White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        Text(
+            "Your key is encrypted on this Android device using Android Keystore. It is never shown after saving.",
+            color = Muted, fontSize = 11.sp
+        )
+        OutlinedTextField(
+            value = apiKeyInput,
+            onValueChange = { apiKeyInput = it; isConnected = false },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("Paste API key") },
+            placeholder = { Text("OTCFeed API key") },
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Password),
+            enabled = !isTesting
+        )
+        if (hasSavedKey) {
+            Text("A key is saved on this device.", color = Mint, fontSize = 11.sp)
+        } else {
+            Text("No API key saved yet.", color = Muted, fontSize = 11.sp)
+        }
+        Button(
+            onClick = {
+                val value = apiKeyInput.trim()
+                if (value.isBlank()) {
+                    statusMessage = "Enter your API key first."
+                    isConnected = false
+                } else {
+                    try {
+                        keyStore.save(value)
+                        apiKeyInput = ""
+                        hasSavedKey = true
+                        isConnected = false
+                        statusMessage = "API key saved securely on this device."
+                    } catch (error: Exception) {
+                        statusMessage = error.message ?: "Could not save API key."
+                        isConnected = false
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = !isTesting && apiKeyInput.isNotBlank()
+        ) { Text("Save API Key") }
+
+        OutlinedButton(
+            onClick = {
+                val savedKey = keyStore.read()
+                if (savedKey.isNullOrBlank()) {
+                    statusMessage = "Save your API key before testing the connection."
+                    isConnected = false
+                } else {
+                    isTesting = true
+                    isConnected = false
+                    statusMessage = "Connecting to OTCFeed..."
+                    scope.launch {
+                        try {
+                            val symbols = OtcFeedApi(savedKey).getSymbols()
+                            isConnected = true
+                            statusMessage = "Connected. ${symbols.size} Quotex symbols received."
+                        } catch (error: Exception) {
+                            isConnected = false
+                            statusMessage = error.message ?: "Connection test failed."
+                        } finally {
+                            isTesting = false
+                        }
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = hasSavedKey && !isTesting
+        ) {
+            if (isTesting) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = Mint
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(if (isTesting) "Testing..." else "Test Connection")
+        }
+
+        Text(
+            statusMessage,
+            color = if (isConnected) Mint else Muted,
+            fontSize = 11.sp
+        )
+
+        TextButton(
+            onClick = {
+                keyStore.clear()
+                apiKeyInput = ""
+                hasSavedKey = false
+                isConnected = false
+                statusMessage = "Saved API key removed from this device."
+            },
+            enabled = hasSavedKey && !isTesting,
+            modifier = Modifier.align(Alignment.End)
+        ) {
+            Text("Remove Saved Key", color = Red)
+        }
+
+        Text(
+            "Note: connection testing only checks access to the symbol list. Live candle format and signal logic still need separate validation.",
+            color = Muted, fontSize = 10.sp
+        )
     }
 }
 
