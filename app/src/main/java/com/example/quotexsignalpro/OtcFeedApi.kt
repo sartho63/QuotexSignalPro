@@ -72,11 +72,16 @@ class OtcFeedApi(private val apiKey: String) {
                 val stream = if (code in 200..299) connection.inputStream else connection.errorStream
                 val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
                 if (code !in 200..299) {
+                    val safeBody = body
+                        .replace(apiKey, "[redacted]")
+                        .replace(Regex("\\s+"), " ")
+                        .take(240)
                     val message = when (code) {
                         401 -> "API key invalid or expired. Check your OTCFeed key."
                         429 -> "OTCFeed rate limit reached. Scanner will pause before retrying."
-                        400 -> "OTCFeed rejected the request: $body"
-                        else -> "OTCFeed server error ($code)."
+                        400 -> "OTCFeed rejected the request: $safeBody"
+                        403 -> if (safeBody.isNotBlank()) "OTCFeed access denied (403): $safeBody" else "OTCFeed access denied (403)."
+                        else -> if (safeBody.isNotBlank()) "OTCFeed server error ($code): $safeBody" else "OTCFeed server error ($code)."
                     }
                     throw OtcFeedException(code, message)
                 }
