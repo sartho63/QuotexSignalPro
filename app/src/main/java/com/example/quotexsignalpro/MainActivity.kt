@@ -110,7 +110,7 @@ fun SignalProApp(context: Context) {
                     Text("ADVANCED • STRICT MODE", color = Muted, fontSize = 10.sp, letterSpacing = 1.4.sp)
                 }
                 Box(Modifier.background(Color(0xFF17372F), CircleShape).padding(horizontal = 10.dp, vertical = 6.dp)) {
-                    Text("● OFFLINE DATA", color = Mint, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    Text("● OTC DATA", color = Mint, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                 }
             }
             Spacer(Modifier.height(20.dp))
@@ -139,7 +139,7 @@ fun SignalProApp(context: Context) {
                     HorizontalDivider(color = Color(0xFF26364B))
                     Spacer(Modifier.height(12.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        MiniMetric("CONFIDENCE", "—")
+                        MiniMetric("CONFLUENCE", "—")
                         MiniMetric("EXPIRY", "1 MIN")
                         MiniMetric("DATA QUALITY", "NOT READY")
                     }
@@ -164,7 +164,7 @@ fun SignalProApp(context: Context) {
                 } else if (selectedTab == "Indicators") {
                     item {
                         Text(
-                            "EMA • RSI • MACD • ADX • DMI • ATR • Bollinger • Stochastic • CCI • VWAP • SAR • Supertrend • Ichimoku • Williams %R",
+                            "Active research checks: EMA 9/21, RSI 14, 1-minute market structure, BOS, CHoCH, liquidity sweeps, FVG retests, order-block retests and derived 5-minute bias. MACD, ADX and other indicators are not implemented yet.",
                             color = Muted, fontSize = 11.sp,
                             modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
                         )
