@@ -273,6 +273,14 @@ fun SignalProApp(context: Context) {
                             val tint = if (result.state == ScanDataState.READY) Mint else Muted
                             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                 PairStatusRow(result.symbol.name, status, tint)
+                                if (result.state == ScanDataState.ERROR) {
+                                    Text(
+                                        result.message ?: "Unknown data error. Check connection and OTCFeed plan.",
+                                        color = Red,
+                                        fontSize = 10.sp,
+                                        modifier = Modifier.padding(start = 42.dp, end = 8.dp)
+                                    )
+                                }
                                 if (result.state == ScanDataState.READY) {
                                     analysisResults[result.symbol.symbol]?.let { analysis ->
                                         AnalysisSummaryRow(analysis)
