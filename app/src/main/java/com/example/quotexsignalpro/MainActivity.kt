@@ -82,6 +82,8 @@ fun SignalProApp(context: Context) {
     var scannedCount by remember { mutableStateOf(0) }
     val scanScope = rememberCoroutineScope()
     val keyStore = remember(context) { SecureApiKeyStore(context) }
+    val dailyQuota = remember(context) { OtcDailyQuota(context) }
+    var quotaStatus by remember { mutableStateOf(dailyQuota.status()) }
     val pairs = remember {
         listOf("EUR/USD OTC", "GBP/USD OTC", "USD/JPY OTC", "AUD/USD OTC",
             "USD/CAD OTC", "EUR/GBP OTC", "NZD/USD OTC", "EUR/JPY OTC")
@@ -160,7 +162,7 @@ fun SignalProApp(context: Context) {
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (selectedTab == "Settings") {
-                    item { ApiSettingsPanel(context) }
+                    item { ApiSettingsPanel(context, dailyQuota) { quotaStatus = dailyQuota.status() } }
                 } else if (selectedTab == "Indicators") {
                     item {
                         Text(
@@ -208,7 +210,7 @@ fun SignalProApp(context: Context) {
                                                 scanScope.launch {
                                                     try {
                                                         val analyzer = SmartMoneyAnalyzer()
-                                                        val scanner = OtcRotationScanner(OtcFeedApi(savedKey)) { result ->
+                                                        val scanner = OtcRotationScanner(OtcFeedApi(savedKey, dailyQuota)) { result ->
                                                             scanResults = scanResults.filterNot {
                                                                 it.symbol.symbol == result.symbol.symbol
                                                             } + result
@@ -219,19 +221,25 @@ fun SignalProApp(context: Context) {
                                                             scannedCount = scanResults.size
                                                         }
                                                         val symbols = scanner.refreshSymbols()
+                                                            .filterNot { dailyQuota.hasUsed(it.symbol) }
+                                                            .take(dailyQuota.status().remaining)
                                                         scanTotal = symbols.size
-                                                        if (symbols.isEmpty()) {
-                                                            scanMessage = "No active Quotex pairs were returned."
+                                                        if (dailyQuota.status().remaining == 0) {
+                                                            scanMessage = "Daily Free Plan chart limit reached (5/5). New charts will be available after the provider daily reset."
+                                                        } else if (symbols.isEmpty()) {
+                                                            scanMessage = "No unused active Quotex pairs are available today."
                                                         } else {
                                                             scanMessage = "Scanning $scanTotal pairs sequentially. This may take about two minutes."
                                                             scanner.scanRound(symbols)
                                                             val ready = scanResults.count { it.state == ScanDataState.READY }
                                                             val candidates = analysisResults.values.count { it.side != SetupSide.NONE }
-                                                            scanMessage = "Scan complete: $ready pairs data-ready, $candidates SMC research candidates. Not validated for live trading."
+                                                            quotaStatus = dailyQuota.status()
+                                                            scanMessage = "Scan complete: $ready data-ready, $candidates SMC research candidates. Daily charts used: ${quotaStatus.used}/5. Research only."
                                                         }
                                                     } catch (error: Exception) {
                                                         scanMessage = error.message ?: "Scan failed. Check your connection and API plan."
                                                     } finally {
+                                                        quotaStatus = dailyQuota.status()
                                                         scanRunning = false
                                                     }
                                                 }
@@ -255,6 +263,7 @@ fun SignalProApp(context: Context) {
                                 )
                             }
                             Text(scanMessage, color = Muted, fontSize = 10.sp)
+                            Text("OTCFeed daily charts: ${quotaStatus.used}/5 used • ${quotaStatus.remaining} left (UTC counter)", color = if (quotaStatus.remaining > 0) Mint else Red, fontSize = 10.sp)
                         }
                     }
                     if (scanResults.isEmpty()) {
@@ -320,7 +329,7 @@ fun SignalProApp(context: Context) {
 
 
 @Composable
-private fun ApiSettingsPanel(context: Context) {
+private fun ApiSettingsPanel(context: Context, dailyQuota: OtcDailyQuota, onQuotaChanged: () -> Unit) {
     val keyStore = remember(context) { SecureApiKeyStore(context) }
     val scope = rememberCoroutineScope()
     var apiKeyInput by remember { mutableStateOf("") }
@@ -337,6 +346,7 @@ private fun ApiSettingsPanel(context: Context) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("OTCFEED API KEY", color = White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        Text("Free Plan chart quota: ${dailyQuota.status().used}/5 used, ${dailyQuota.status().remaining} remaining today (UTC counter).", color = Mint, fontSize = 11.sp)
         Text(
             "Your key is encrypted on this Android device using Android Keystore. It is never shown after saving.",
             color = Muted, fontSize = 11.sp
@@ -392,7 +402,7 @@ private fun ApiSettingsPanel(context: Context) {
                     statusMessage = "Connecting to OTCFeed..."
                     scope.launch {
                         try {
-                            val symbols = OtcFeedApi(savedKey).getSymbols()
+                            val symbols = OtcFeedApi(savedKey, dailyQuota).getSymbols()
                             isConnected = true
                             statusMessage = "Connected. ${symbols.size} Quotex symbols received."
                         } catch (error: Exception) {
@@ -428,9 +438,12 @@ private fun ApiSettingsPanel(context: Context) {
                     statusMessage = "Checking one Quotex symbol's candle data..."
                     scope.launch {
                         try {
-                            val api = OtcFeedApi(savedKey)
-                            val symbol = api.getSymbols().firstOrNull { it.live != false }
-                                ?: throw OtcFeedException(null, "No active Quotex symbol was returned.")
+                            val api = OtcFeedApi(savedKey, dailyQuota)
+                            if (dailyQuota.status().remaining <= 0) {
+                                throw OtcFeedException(403, "Daily Free Plan chart limit reached (5/5).")
+                            }
+                            val symbol = api.getSymbols().firstOrNull { it.live != false && !dailyQuota.hasUsed(it.symbol) }
+                                ?: throw OtcFeedException(null, "No unused active chart is available today.")
                             val snapshot = api.getCandles(symbol.symbol, limit = 120)
                             val completed = snapshot.candles.filter { it.complete }
                             val latest = completed.lastOrNull()
@@ -450,6 +463,7 @@ private fun ApiSettingsPanel(context: Context) {
                         } catch (error: Exception) {
                             statusMessage = error.message ?: "Candle data test failed."
                         } finally {
+                            onQuotaChanged()
                             isTestingCandles = false
                         }
                     }
@@ -490,7 +504,7 @@ private fun ApiSettingsPanel(context: Context) {
         }
 
         Text(
-            "Test Connection checks the symbol list. Test Candle Data checks one active symbol only. Signal generation remains disabled until data and strategy are validated.",
+            "Test Connection checks only the symbol list. Test Candle Data consumes one of your five daily charts. The scanner automatically skips charts already requested today.",
             color = Muted, fontSize = 10.sp
         )
     }
