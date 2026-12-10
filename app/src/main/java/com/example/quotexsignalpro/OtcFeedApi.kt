@@ -41,7 +41,7 @@ data class OtcMarketSnapshot(
 
 class OtcFeedException(val httpCode: Int?, message: String) : Exception(message)
 
-class OtcFeedApi(private val apiKey: String) {
+class OtcFeedApi(private val apiKey: String, private val dailyQuota: OtcDailyQuota) {
     private val baseUrl = "https://otcfeed.com"
     private val lastRequestAt = AtomicLong(0L)
 
@@ -132,9 +132,29 @@ class OtcFeedApi(private val apiKey: String) {
 
     suspend fun getCandles(symbol: String, limit: Int = 120): OtcMarketSnapshot {
         require(symbol.matches(Regex("[A-Za-z0-9_.-]+"))) { "Invalid OTC symbol." }
+        when (val reservation = dailyQuota.reserve(symbol)) {
+            is QuotaReservation.AlreadyUsed -> throw OtcFeedException(
+                null, "This chart was already requested today. It will not be requested again."
+            )
+            is QuotaReservation.LimitReached -> throw OtcFeedException(
+                403, "OTCFeed daily chart quota is exhausted (${reservation.status.used}/${reservation.status.limit})."
+            )
+            is QuotaReservation.Reserved -> Unit
+        }
         val safeLimit = limit.coerceIn(60, 500)
         val encodedSymbol = URLEncoder.encode(symbol, Charsets.UTF_8.name())
-        val json = get("/v1/candles?symbol=$encodedSymbol&tf=1m&limit=$safeLimit")
+        val json = try {
+            get("/v1/candles?symbol=$encodedSymbol&tf=1m&limit=$safeLimit")
+        } catch (error: OtcFeedException) {
+            val detail = error.message.orEmpty()
+            if (error.httpCode == 403 &&
+                (detail.contains("charts a day", ignoreCase = true) ||
+                 detail.contains("free plan", ignoreCase = true) && detail.contains("chart", ignoreCase = true))
+            ) {
+                dailyQuota.markProviderLimitReached()
+            }
+            throw error
+        }
         val array = json.optJSONArray("candles")
             ?: throw OtcFeedException(null, "Candle data is missing for $symbol.")
 
