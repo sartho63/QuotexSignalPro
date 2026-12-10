@@ -85,7 +85,14 @@ class OtcRotationScanner(
     ): List<PairScanResult> {
         val results = mutableListOf<PairScanResult>()
         for ((index, symbol) in symbols.withIndex()) {
-            results += scanOne(symbol)
+            val result = scanOne(symbol)
+            results += result
+            val providerDailyLimitReached = result.state == ScanDataState.ERROR &&
+                result.message.orEmpty().let { message ->
+                    message.contains("charts a day", ignoreCase = true) ||
+                        message.contains("daily chart quota", ignoreCase = true)
+                }
+            if (providerDailyLimitReached) break
             if (pauseBetweenPairsMillis > 0L && index < symbols.lastIndex) {
                 delay(pauseBetweenPairsMillis)
             }
