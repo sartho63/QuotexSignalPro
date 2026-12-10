@@ -82,7 +82,7 @@ class SmartMoneyAnalyzer {
         val emaBear = ema9 != null && ema21 != null && ema9 < ema21 && last.close < ema9
         val rsi = rsi(candles.map { it.close }, 14)
 
-        val fiveMinute = candles.groupBy { it.time / 300L }.toSortedMap().values.map { group ->
+        val fiveMinute = candles.groupBy { it.time / 300L }.toSortedMap().values\n            .filter { group -> group.size == 5 && group.last().time - group.first().time == 240L }\n            .map { group ->
             OtcCandle(
                 time = group.first().time,
                 open = group.first().open,
