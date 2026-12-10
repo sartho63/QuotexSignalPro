@@ -77,6 +77,7 @@ fun SignalProApp(context: Context) {
     var scanRunning by remember { mutableStateOf(false) }
     var scanMessage by remember { mutableStateOf("Connect your OTCFeed key, then start a manual scan.") }
     var scanResults by remember { mutableStateOf<List<PairScanResult>>(emptyList()) }
+    var analysisResults by remember { mutableStateOf<Map<String, SmartMoneyAnalysis>>(emptyMap()) }
     var scanTotal by remember { mutableStateOf(0) }
     var scannedCount by remember { mutableStateOf(0) }
     val scanScope = rememberCoroutineScope()
@@ -200,15 +201,21 @@ fun SignalProApp(context: Context) {
                                             } else {
                                                 scanRunning = true
                                                 scanResults = emptyList()
+                                                analysisResults = emptyMap()
                                                 scannedCount = 0
                                                 scanTotal = 0
                                                 scanMessage = "Loading the active Quotex pair list..."
                                                 scanScope.launch {
                                                     try {
+                                                        val analyzer = SmartMoneyAnalyzer()
                                                         val scanner = OtcRotationScanner(OtcFeedApi(savedKey)) { result ->
                                                             scanResults = scanResults.filterNot {
                                                                 it.symbol.symbol == result.symbol.symbol
                                                             } + result
+                                                            if (result.state == ScanDataState.READY && result.snapshot != null) {
+                                                                analysisResults = analysisResults +
+                                                                    (result.symbol.symbol to analyzer.analyze(result.snapshot.candles))
+                                                            }
                                                             scannedCount = scanResults.size
                                                         }
                                                         val symbols = scanner.refreshSymbols()
@@ -219,7 +226,8 @@ fun SignalProApp(context: Context) {
                                                             scanMessage = "Scanning $scanTotal pairs sequentially. This may take about two minutes."
                                                             scanner.scanRound(symbols)
                                                             val ready = scanResults.count { it.state == ScanDataState.READY }
-                                                            scanMessage = "Scan complete: $ready pairs have fresh, usable candle data. No BUY/SELL signals are generated."
+                                                            val candidates = analysisResults.values.count { it.side != SetupSide.NONE }
+                                                            scanMessage = "Scan complete: $ready pairs data-ready, $candidates SMC research candidates. Not validated for live trading."
                                                         }
                                                     } catch (error: Exception) {
                                                         scanMessage = error.message ?: "Scan failed. Check your connection and API plan."
@@ -263,7 +271,14 @@ fun SignalProApp(context: Context) {
                                 ScanDataState.ERROR -> "ERROR"
                             }
                             val tint = if (result.state == ScanDataState.READY) Mint else Muted
-                            PairStatusRow(result.symbol.name, status, tint)
+                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                PairStatusRow(result.symbol.name, status, tint)
+                                if (result.state == ScanDataState.READY) {
+                                    analysisResults[result.symbol.symbol]?.let { analysis ->
+                                        AnalysisSummaryRow(analysis)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -488,6 +503,48 @@ private fun PairStatusRow(symbol: String, status: String, tint: Color) {
         Text(symbol, color = White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp,
             modifier = Modifier.weight(1f))
         Text(status, color = tint, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+
+@Composable
+private fun AnalysisSummaryRow(analysis: SmartMoneyAnalysis) {
+    val sideLabel = when (analysis.side) {
+        SetupSide.CALL -> "CALL RESEARCH CANDIDATE"
+        SetupSide.PUT -> "PUT RESEARCH CANDIDATE"
+        SetupSide.NONE -> "NO TRADE"
+    }
+    val sideColor = when (analysis.side) {
+        SetupSide.CALL -> Mint
+        SetupSide.PUT -> Red
+        SetupSide.NONE -> Muted
+    }
+    Column(
+        Modifier.fillMaxWidth().padding(start = 42.dp)
+            .background(Panel2, RoundedCornerShape(12.dp)).padding(11.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(sideLabel, color = sideColor, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f))
+            Text("CONFLUENCE ${analysis.score}/100", color = White, fontSize = 9.sp)
+        }
+        Text(
+            "${analysis.structure} • ${analysis.higherTimeframeBias} • EMA ${analysis.emaTrend}",
+            color = Muted, fontSize = 9.sp
+        )
+        Text(
+            "Liquidity: ${analysis.liquiditySweep} • FVG: ${analysis.fvgRetest}",
+            color = Muted, fontSize = 9.sp
+        )
+        Text(
+            analysis.reasons.take(3).joinToString(" • "),
+            color = White, fontSize = 9.sp
+        )
+        Text(
+            "Research only. Score is not a win probability.",
+            color = Red, fontSize = 8.sp
+        )
     }
 }
 
