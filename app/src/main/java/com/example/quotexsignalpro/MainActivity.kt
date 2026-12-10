@@ -84,6 +84,15 @@ fun SignalProApp(context: Context) {
     val keyStore = remember(context) { SecureApiKeyStore(context) }
     val dailyQuota = remember(context) { OtcDailyQuota(context) }
     var quotaStatus by remember { mutableStateOf(dailyQuota.status()) }
+    val selectionPrefs = remember(context) {
+        context.getSharedPreferences("pair_selection", Context.MODE_PRIVATE)
+    }
+    var selectedPairIds by remember {
+        mutableStateOf(selectionPrefs.getStringSet("selected_symbols", emptySet())?.toSet() ?: emptySet())
+    }
+    var availableSymbols by remember { mutableStateOf<List<OtcSymbol>>(emptyList()) }
+    var showPairPicker by remember { mutableStateOf(false) }
+    var loadingSymbols by remember { mutableStateOf(false) }
     val pairs = remember {
         listOf("EUR/USD OTC", "GBP/USD OTC", "USD/JPY OTC", "AUD/USD OTC",
             "USD/CAD OTC", "EUR/GBP OTC", "NZD/USD OTC", "EUR/JPY OTC")
@@ -220,7 +229,13 @@ fun SignalProApp(context: Context) {
                                                             }
                                                             scannedCount = scanResults.size
                                                         }
-                                                        val symbols = scanner.refreshSymbols()
+                                                        val rankedSymbols = scanner.refreshSymbols()
+                                                        val chosenSymbols = if (selectedPairIds.isEmpty()) {
+                                                            rankedSymbols.take(OtcDailyQuota.DAILY_LIMIT)
+                                                        } else {
+                                                            rankedSymbols.filter { it.symbol in selectedPairIds }
+                                                        }
+                                                        val symbols = chosenSymbols
                                                             .filterNot { dailyQuota.hasUsed(it.symbol) }
                                                             .take(dailyQuota.status().remaining)
                                                         scanTotal = symbols.size
@@ -229,7 +244,7 @@ fun SignalProApp(context: Context) {
                                                         } else if (symbols.isEmpty()) {
                                                             scanMessage = "No unused active Quotex pairs are available today."
                                                         } else {
-                                                            scanMessage = "Scanning $scanTotal pairs sequentially. This may take about two minutes."
+                                                            scanMessage = "Scanning your selected ${symbols.size.coerceAtMost(5)} pairs sequentially. No more than five new charts will be requested today."
                                                             scanner.scanRound(symbols)
                                                             val ready = scanResults.count { it.state == ScanDataState.READY }
                                                             val candidates = analysisResults.values.count { it.side != SetupSide.NONE }
@@ -255,6 +270,39 @@ fun SignalProApp(context: Context) {
                                         Text("SCAN PAIRS", fontSize = 10.sp)
                                     }
                                 }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val savedKey = keyStore.read()
+                                        if (savedKey.isNullOrBlank()) {
+                                            scanMessage = "Save your OTCFeed API key in Settings first."
+                                        } else {
+                                            loadingSymbols = true
+                                            scanScope.launch {
+                                                try {
+                                                    val ranked = OtcRotationScanner(OtcFeedApi(savedKey, dailyQuota)).refreshSymbols()
+                                                    availableSymbols = ranked
+                                                    if (selectedPairIds.isEmpty()) {
+                                                        selectedPairIds = ranked.take(OtcDailyQuota.DAILY_LIMIT).map { it.symbol }.toSet()
+                                                        selectionPrefs.edit().putStringSet("selected_symbols", selectedPairIds).apply()
+                                                    }
+                                                    showPairPicker = true
+                                                } catch (error: Exception) {
+                                                    scanMessage = error.message ?: "Could not load Quotex pairs."
+                                                } finally {
+                                                    loadingSymbols = false
+                                                }
+                                            }
+                                        }
+                                    },
+                                    enabled = !loadingSymbols && !scanRunning,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    if (loadingSymbols) CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp)
+                                    else Text("SELECT PAIRS", fontSize = 10.sp)
+                                }
+                                Text("Selected: ${selectedPairIds.size.coerceAtMost(5)}/5", color = Muted, fontSize = 10.sp)
                             }
                             if (scanRunning && scanTotal > 0) {
                                 LinearProgressIndicator(
@@ -315,6 +363,61 @@ fun SignalProApp(context: Context) {
                         modifier = Modifier.clickable { selectedTab = tab }.padding(7.dp)
                     )
                 }
+            }
+            if (showPairPicker) {
+                AlertDialog(
+                    onDismissRequest = { showPairPicker = false },
+                    title = { Text("Choose up to 5 OTC pairs") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                "Only selected pairs will be scanned. Each new chart uses one of your five daily Free Plan requests.",
+                                color = Muted, fontSize = 11.sp
+                            )
+                            Text("Selected: ${selectedPairIds.size}/5", color = Mint, fontWeight = FontWeight.Bold)
+                            LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                                items(availableSymbols, key = { it.symbol }) { symbol ->
+                                    val checked = symbol.symbol in selectedPairIds
+                                    Row(
+                                        Modifier.fillMaxWidth().clickable {
+                                            selectedPairIds = if (checked) {
+                                                selectedPairIds - symbol.symbol
+                                            } else if (selectedPairIds.size < OtcDailyQuota.DAILY_LIMIT) {
+                                                selectedPairIds + symbol.symbol
+                                            } else {
+                                                selectedPairIds
+                                            }
+                                            selectionPrefs.edit().putStringSet("selected_symbols", selectedPairIds).apply()
+                                        }.padding(vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Checkbox(
+                                            checked = checked,
+                                            onCheckedChange = { next ->
+                                                selectedPairIds = if (next && selectedPairIds.size < OtcDailyQuota.DAILY_LIMIT) {
+                                                    selectedPairIds + symbol.symbol
+                                                } else if (!next) {
+                                                    selectedPairIds - symbol.symbol
+                                                } else selectedPairIds
+                                                selectionPrefs.edit().putStringSet("selected_symbols", selectedPairIds).apply()
+                                            }
+                                        )
+                                        Column(Modifier.weight(1f)) {
+                                            Text(symbol.name, color = White, fontSize = 12.sp)
+                                            Text(
+                                                "Payout: ${symbol.payout?.value?.let { String.format("%.0f", it) + "%" } ?: "N/A"}",
+                                                color = Muted, fontSize = 10.sp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showPairPicker = false }) { Text("DONE") }
+                    }
+                )
             }
             if (selectedTab == "Scanner") {
                 Text(
